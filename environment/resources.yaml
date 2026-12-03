@@ -1,0 +1,28 @@
+skill:
+  name: weekly-skill
+  version: 1.0.0
+  domain: latex-writing-and-compilation
+  entrypoint: ../SKILL.md
+runtime:
+  python: ">=3.10"
+  required_packages: []
+  optional_system_tools:
+    - latexmk
+    - pdflatex
+    - xelatex
+    - lualatex
+    - bibtex
+    - biber
+bundled_resources:
+  entrypoint_scripts:
+    - ../resources/harbor_case.py
+    - ../resources/latex_build.py
+    - ../resources/selftest_latex.py
+  examples:
+    - ../resources/case.example.json
+    - ../resources/task.example.md
+  templates:
+    - ../resources/template/main.tex
+    - ../resources/template/refs.bib
+  fixtures:
+    - ../resources/fixtures/synthetic_tex_log.txt
