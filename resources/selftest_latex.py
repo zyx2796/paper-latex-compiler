@@ -2,6 +2,7 @@
 """Positive and negative synthetic self-tests; real TeX is optional and explicit."""
 
 import argparse
+import sys
 import json
 from pathlib import Path
 import re
@@ -45,6 +46,8 @@ def test_layout(root, checks):
     require(not non_utf8, "layout: every shipped file is UTF-8 text", checks)
     skill = root / "SKILL.md"
     require(len(texts[skill].splitlines()) <= 180, "layout: SKILL.md has at most 180 lines", checks)
+    require("deliver.py plan" in texts[skill] and "deliver.py finish" in texts[skill],
+            "layout: SKILL.md documents the plan/finish entry points", checks)
     match = re.match(r"\A---\n(?P<body>.*?)\n---\n", texts[skill], re.DOTALL)
     require(match is not None, "layout: valid frontmatter delimiters", checks)
     fields = {}
@@ -158,6 +161,21 @@ def test_actual_positive(resources, temporary, engine, checks):
     return "passed"
 
 
+def test_deliver_bundle(resources, checks):
+    """deliver.py must resolve contracts from real artifacts and never invent a PDF."""
+    sys.path.insert(0, str(resources))
+    import deliver
+
+    import contextlib
+    import io
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        deliver.selftest()
+    checks.append("deliver: contract resolution, honest null pdf, docs and diff")
+    require((resources / "deliver.py").is_file() and (resources.parent / "examples" / "walkthrough.md").is_file(),
+            "layout: delivery script and walkthrough are bundled", checks)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--with-tex", action="store_true", help="Additionally run a real positive build; never installs TeX")
@@ -170,6 +188,7 @@ def main(argv=None):
     try:
         test_layout(root, checks)
         test_synthetic_log(resources, checks)
+        test_deliver_bundle(resources, checks)
         with tempfile.TemporaryDirectory(prefix="latex-skill-selftest-") as temporary:
             test_positive(resources, temporary, checks)
             test_negative(temporary, checks)

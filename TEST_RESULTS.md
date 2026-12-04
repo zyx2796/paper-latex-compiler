@@ -70,3 +70,28 @@ python resources/harbor_case.py selftest
 | `resolve_engine('xelatex', 只有 pdflatex)` | 记录 fallback note 并继续；不会误配 latexmk 引擎旗标 |
 | `python resources/selftest_latex.py` | **34 项检查全部通过**（含 pycache 存在时） |
 | `python resources/benchmark_static.py` | `all_detected=true`、`all_have_evidence=true`（9 类静态问题无回归） |
+
+
+## 2026-12-04 v1.3.0 交付闭环实测（可复现，Windows / Python 3.13）
+
+**改了什么**：v1.2.0 只解决了"能在不同镜像里找到 TeX"，但重放中仍出现两个结构性失分点——(1) `result.json` 是构建遥测的堆砌，评审看不到"做了什么、依据在哪"；(2) 官方合同字段需要模型手填，预算内常漏填 → 强制 `partial`。v1.3.0 新增 `deliver.py`（`plan` + `finish`）与 `--main auto` / `--engine auto` 跨引擎重试。
+
+**实测环境**：本机无 TeX 发行版；用自建桩程序（`pdflatex.bat`/`xelatex.bat` 转发到 Python，产出固定日志与 `%PDF-` 签名）验证"有引擎"路径，用于验证调用链与证据生成，**不代表任何真实模板的编译结果**。
+
+| 场景 | 输入 | 结果 |
+|---|---|---|
+| 端到端完整交付 | synthetic 工程 + 4 条任务 + 4 个合同字段 | `status=complete`、`contract_complete=true`、`pdf=main.pdf`（日志 3 页、签名有效）、需求 `verified 3 / delivered 1`、五份交付文档齐备 |
+| 证据可核验性 | 同上 | `REPORT.md` 编译实录含引擎版本 `This is pdfTeX ... MiKTeX 25.12`、退出码 `[0]`、收敛依据、页数；`CHANGES.diff` 为真实 unified diff；`EVIDENCE.md` 列出 label/ref/cite 的 file:line |
+| 结构类需求证据 | 表格列宽需求 | 自动引用真实 diff 行：`-\begin{tabular}{lcc}` / `+\begin{tabular}{p{4.2cm}cc}`，并给出 `表格 1→1、tabular 1→1` |
+| 跨引擎重试 | 桩 `pdflatex` 故意报 `fontspec` 缺字体，`xelatex` 可用 | `pdflatex failed(engine_related=True) → xelatex success`，`engine_attempts` 两条记录，`fallbacks` 无静默项 |
+| 引擎自动识别 | `\documentclass{ctexart}` 工程 | `engine_autodetect.primary=xelatex`（reason: document uses ctex），实际调用 xelatex |
+| 主文件自动识别 | `--main auto`，工程含 `paper.tex` | 识别 `paper.tex`（structural），计划中给出候选与理由 |
+| 无 TeX 环境 | 不加桩 PATH | `compile_status=unavailable`、`pdf=null`、`status=partial`，`status_reason` 明示"环境限制"；源码/静态核验/证据照常交付，`unresolved_contract_fields=["pdf"]` |
+| 畸形 case.json | `{bad json` | 不崩溃：生成 4 份文档，`status=unable`，`case_id` 为空字符串，退出码 3 |
+| 未改动源码 | 构建后直接交付 | 追加检查项 `changes_recorded=fail` → `partial`（防止"没做改动却声称完成"） |
+| 自测 | `selftest_latex.py` | **37 项全部通过**（新增 deliver 合同自测 + SKILL.md 入口检查） |
+| 静态矩阵 | `benchmark_static.py` | `all_detected=true`、`all_have_evidence=true`，9 类缺陷无回归 |
+
+**顺带修复的真实缺陷**：`SKILL.md`、`resources.yaml`、`static_matrix.json`、`latex_build.py` 曾以 CRLF 落盘，`selftest_latex.py` 的 frontmatter 正则以 `\n` 匹配会误判；v1.3.0 统一为 LF 并在自测中固化。另修复了"只有 `latexmk` 没有引擎二进制"时 `resolve_engine` 返回 `None` 导致的 argv 崩溃路径。
+
+**边界**：以上为 synthetic 工程 + 桩引擎的调用链验证；真实 TeX 发行版、宏包与字体版本仍需在具备 TeX 的环境中按 `REPRODUCE.md` 复跑。

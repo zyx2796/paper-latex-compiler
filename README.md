@@ -1,93 +1,101 @@
-# 写作13｜LaTeX 写作与编译（重做实构建版）
+# 写作13｜LaTeX 写作与编译（可交付构建版 v1.3.0）
 
-本 Skill 面向已有科研 LaTeX 工程的实际写作、模板适配和编译修复。它让模型先完成可编辑工程，再以安全副本构建、真实日志驱动的最小修改和重编译闭环验证；不会把静态诊断当作任务答案，也不会在没有 TeX 时声称生成了 PDF。
+本 Skill 面向已有科研 LaTeX 工程的实际写作、模板适配和编译修复。它把工作拆成**计划 → 构建 → 改写 → 重建 → 交付**五步：模型负责写作与修复，脚本负责复制、编译、解析、核验与出证据。它不会把静态诊断当作任务答案，也不会在没有 TeX 时声称生成了 PDF。
 
 ## 组成
 
-- `SKILL.md`：四条命令的正常工作流、修复规则、交付与诚实状态约束。
-- `resources/latex_build.py`：仅 Python 标准库；清点、哈希校验、安全复制、静态引用分析、实际构建、日志解析、重建与证据保存。
-- `resources/harbor_case.py`：按要求复制的 Harbor 输入清点和 `result.json` 合同收尾适配器。
-- `resources/selftest_latex.py`：无需 TeX 的正向/负向自测；也可选择执行真实 TeX 正向构建。
-- `resources/template/`、`case.example.json`、`task.example.md`：均为 **synthetic example**，只演示接口。
-- `resources/fixtures/synthetic_tex_log.txt`：明确标注的 **synthetic bad log**，不是实际编译记录。
+- `SKILL.md`：五步工作流、修复纪律、交付与诚实状态约束。
+- `resources/deliver.py`：**交付收尾器**。`plan` 自动识别主文件/引擎并输出逐条要求与文件行锚点；`finish` 生成 `REPORT.md`、`CHECKLIST.md`、`EVIDENCE.md`、`REPRODUCE.md`、`CHANGES.diff`，把官方 `output_contract` 字段绑定到真实产物，并按检查项判定 `status`。
+- `resources/latex_build.py`：仅 Python 标准库；清点、哈希校验、安全复制、静态引用分析、引擎自动选择与跨引擎重试、实际构建、日志解析、重建与证据保存。
+- `resources/harbor_case.py`：Harbor 输入清点与 `result.json` 合同收尾适配器（`deliver.py` 之外的轻量兜底路径）。
+- `resources/selftest_latex.py`：无需 TeX 的正向/负向自测，并串联 `deliver.py` 的合同自测；可选真实 TeX 构建。
+- `resources/benchmark_static.py` + `static_matrix.json`：9 类静态缺陷的检测矩阵，可复现、带 file/line/evidence。
+- `examples/walkthrough.md`：端到端命令与产出片段（**SYNTHETIC**，只演示接口）。
+- `resources/template/`、`case.example.json`、`task.example.md`、`fixtures/synthetic_tex_log.txt`：均为 **synthetic 示例**，不是案例答案。
 
 不包含正式案例、预写答案、白板或测评分数。
 
 ## 环境与可复现性
 
-运行需要 Python 3，无第三方 Python 依赖，不执行安装。实际编译需要输入环境已有 `latexmk`，或 `pdflatex`/`xelatex`/`lualatex`；传统参考文献可能需要 `bibtex`，`biblatex` 可能需要 `biber`。Skill 不捆绑 TeX、宏包或字体。
+运行只需 Python 3（无第三方依赖，不执行安装）。实际编译需要环境已有 `latexmk`，或 `pdflatex`/`xelatex`/`lualatex`/`tectonic`；传统参考文献可能需要 `bibtex`，`biblatex` 可能需要 `biber`。本 Skill 不捆绑 TeX、宏包或字体。
 
-有 `latexmk` 时按所选引擎使用 `-pdf`/`-xelatex`/`-lualatex`，启用非交互、遇错停止、file-line-error 和 recorder，最多重复五轮。若 `latexmk` 因缺少 Perl 等脚本引擎而无法启动，且请求的 TeX 引擎实际存在，构建器保留该失败命令并标记 `superseded`，随后回退到直接引擎工作流。直接流程先运行引擎，依据 `.bcf` 或 `.aux` 调用 `biber`/`bibtex`，再按 rerun 警告最多运行四遍引擎。每条实际命令保存参数、工作目录、真实退出码、超时状态和合并控制台输出。原始引擎 `.log`、分遍日志和 `.fls`（若生成）保留在 `logs/<attempt>/`；引擎、宏包与字体版本应以这些原始记录为准。
+**TeX 发现三通道**：`PATH` → 常见安装根（`/usr/local/texlive`、`/opt/texlive`、`/opt/homebrew/bin`、`C:/texlive` 下的 `*/bin/*`）→ 环境变量 `WEEKLY_LATEX_ENGINE` / `WEEKLY_LATEXMK` / `WEEKLY_BIBER` / `WEEKLY_BIBTEX`。全部发现结果记录在 `result.json.compiler.tex_tool_discovery`，可复核"当时到底找到了什么"。
+
+**引擎选择**：`--engine auto`（默认）按文档类与宏包判定——`ctex`/`xeCJK`/`fontspec`/`unicode-math`/`polyglossia` → xelatex，`luatexja`/`luacode` → lualatex，否则 pdflatex。任务书显式指定引擎时以任务书为准。引擎类失败（fontspec 缺字体、Unicode 字符、ctex 不匹配等）会**自动换引擎重试一次**，两次尝试都写入 `compiler.engine_attempts`（引擎、退出码、是否引擎相关、是否继续重试），不做静默回退。重试上限为两次，保护评测预算。
+
+**构建路径**：`latexmk` 优先（`-pdf`/`-xelatex`/`-lualatex`、非交互、遇错停止、file-line-error、recorder、最多五轮）；`latexmk` 因缺 Perl 无法启动时保留失败命令为 `superseded` 并转直接引擎；直接流程按 `.bcf`/`.aux` 调 `biber`/`bibtex`，再按 rerun 警告最多四遍。每条命令记录 argv、工作目录、真实退出码、超时状态、耗时与合并控制台输出；原始 `.log`、分遍日志、`.fls` 保留在 `logs/<attempt>/`。
 
 ## 调用
 
-官方布局下按 `SKILL.md` 的四条命令执行。首次构建：
-
 ```bash
-python3 /skills/weekly-skill/resources/latex_build.py \
-  --project /input/project --main main.tex \
-  --case /input/case.json --task /input/task.md \
-  --outdir /app/output --engine pdflatex --attempt initial
+S=/skills/weekly-skill/resources
+
+# 1) 计划：主文件 auto + 引擎建议 + 逐条要求 + 章节行锚点
+python3 $S/deliver.py plan --case /input/case.json --task /input/task.md \
+  --project /input/project --out /app/work/TASK_PLAN.md
+
+# 2) 首次构建：安全副本 + 真实编译
+python3 $S/latex_build.py --project /input/project --main auto \
+  --case /input/case.json --task /input/task.md --outdir /app/output --attempt initial
+
+# 3) 直接编辑 /app/output/source-copy 完成写作与修复（不要改 /input）
+
+# 4) 重建：保留编辑 + 重新编译（需要多轮就用 repair2/repair3）
+python3 $S/latex_build.py --project /input/project --main auto \
+  --case /input/case.json --task /input/task.md --outdir /app/output --rebuild --attempt final
+
+# 5) 交付：报告 + 清单 + 证据 + 复现 + diff + 合同字段 + 状态
+python3 $S/deliver.py finish --case /input/case.json --task /input/task.md \
+  --output-dir /app/output --project /input/project
 ```
 
-模型随后直接编辑 `/app/output/source-copy`，完成任务并依据日志最小修复，再运行同一构建器，增加 `--rebuild --attempt final`。`--rebuild` 会校验副本归属并保留编辑，不会用原工程覆盖修复。需要再次迭代时使用新的 attempt 名，保留每一轮证据。输出目录和原工程不得互相包含；已有 `source-copy` 只有带本工具安全标记且归属一致时才可使用或替换，不跟随符号链接。
-
-任务指定引擎时优先遵循。`--no-compile` 仅用于明确只需静态检查或自测，状态固定为 `skipped`；正常流程不要用它掩盖环境问题。
+`--main auto` 按结构判定根文件（`\documentclass` 存在、被 `\input`/`\include` 引用计数、是否被别的文件包含、是否常规根名），置信度与候选列表写在计划里；识别错误时用 `--main 相对路径` 覆盖。`--no-compile` 仅用于明确只需静态检查，状态固定 `skipped`。
 
 ## 产物与字段
 
-典型输出：
+| 路径 | 内容 |
+|---|---|
+| `source-copy/` | 最终可编辑 `.tex`/`.bib`/类样式/资源，原始工程不被修改 |
+| `<主文件名>.pdf` | 仅在实际编译产生且 `%PDF-` 签名核验后出现 |
+| `logs/<attempt>/` | 每条命令的控制台、原始 TeX 日志、合并 `build.log`、`.fls` |
+| `attempts/<attempt>/` | 该轮 `result.json`、`latex-map.json` 与 PDF 快照 |
+| `latex-map.json` | 标签/引用/引文/bib 条目/环境问题/源哈希差异/限制 |
+| `REPORT.md` | 交付物清单、编译实录、逐条需求对照、改动与守恒、引用核验、自检、限制 |
+| `CHECKLIST.md` | 每条需求 `verified`/`delivered`/`manual`/`blocked` 与证据 |
+| `EVIDENCE.md` | 章节锚点与每个 `\label`/`\ref`/`\cite` 的 file:line |
+| `REPRODUCE.md` | 实际命令、引擎版本、复核方法 |
+| `CHANGES.diff` | 原工程与交付稿的 unified diff |
+| `result.json` | 真实性证据 + 合同解析（`contract_resolution`）+ 检查项（`checks`）+ 状态 |
 
-- `source-copy/`：最终可编辑 `.tex`、`.bib`、类/样式及资源；`main_tex` 指向入口。
-- 根目录 `<主文件名>.pdf`：仅在实际构建产生且 `%PDF-` 签名核验后出现。
-- `logs/initial/`、`logs/final/` 等：真实命令控制台、原始 TeX 日志和合并构建日志。
-- `attempts/<attempt>/`：该轮结果、映射和存在时的 PDF 快照。
-- `latex-map.json`：最终副本的标签、引用、引文、bib/bibitem、环境问题、源哈希差异及限制。
-- `result.json`：构建真实性、合同字段、来源、变更、不确定性和产物清单。
-- `CHANGES.md`、`SOURCES.md`：由模型依据实际修改与材料填写，逐项映射任务和来源。
+`compile_status` ∈ `success|failed|skipped|unavailable`。`success=true` 只表示"真实编译成功、最终日志无已解析 TeX 错误且已收敛"，不代表写作任务自动完成。
 
-`compile_status` 为 `success`、`failed`、`skipped` 或 `unavailable`。`success=true` 只表示真实构建成功、最终日志无已解析 TeX 错误且已收敛，不代表写作任务自动完成。最终 `status=complete` 还要求模型逐项核验任务、引用和参考文献；无工具、构建失败、未收敛或合同缺字段时必须诚实标为 `partial`。构建失败本身不会阻止源码和日志交付；Harbor finalize 返回 1 表示仍有空合同字段，也不会删除产物。
+`status=complete` 需同时满足：可编辑主文件存在、编译 `success`、PDF 签名有效、已收敛、最终日志无错误、静态检查无 error、交叉引用与文献全部解析、合同字段全部落实、确有源码改动。否则 `partial`，`status_reason` 列出未通过项；无 TeX 时是 `partial` 并说明这是环境限制。`unable` 仅指连可编辑主文件都不存在。
 
-静态分析覆盖常见 `ref`/`cite` 命令、重复标签、缺失引用、缺失或重复 bib 键、`bibitem` 和环境配对。它不是完整 TeX 宏展开器，动态路径、条件分支和未使用文件可能产生不确定项，应结合最终日志人工判断。
+**合同字段解析**：`deliver.py` 按字段名语义把值绑定到真实产物（`pdf`→构建产物、`manuscript/source/tex`→`source-copy` 主文件、`change*`→`CHANGES.diff`、`source/evidence/map`→证据表、`report/summary`→`REPORT.md`、`check/coverage`→`CHECKLIST.md`、`repro/command`→`REPRODUCE.md`），每个值在 `contract_resolution` 里记录依据。无法由证据支撑时保留 `null` 并列入 `unresolved_contract_fields`——**不编造**。
 
 ## 最小 synthetic 示例
 
-以下仅演示接口，不是正式案例结果；`--no-compile` 明确表示不生成 PDF：
+见 `examples/walkthrough.md`（含真实命令与产出片段）。快速验证接口：
 
 ```bash
-python3 resources/latex_build.py \
-  --project resources/template --main main.tex \
+python3 resources/latex_build.py --project resources/template --main auto \
   --case resources/case.example.json --task resources/task.example.md \
   --outdir .example-output --no-compile
+# {"case_id":"synthetic-latex-positive","compile_status":"skipped","success":false,...}
 ```
-
-对应的 **synthetic 示意输出**为：
-
-```json
-{"case_id":"synthetic-latex-positive","compile_status":"skipped","success":false,"pdf":null}
-```
-
-去掉 `--no-compile` 才会探测并调用本机 TeX；找不到工具时真实状态是 `unavailable`，仍无 PDF。
 
 ## 自测
 
-在 Skill 根目录运行：
-
 ```bash
-python3 resources/selftest_latex.py
-python3 resources/harbor_case.py selftest
+python3 resources/selftest_latex.py          # 37 项：布局/日志/正负向/交付合同
+python3 resources/deliver.py selftest        # 合同解析、诚实 null、文档与 diff
+python3 resources/harbor_case.py selftest    # inspect/finalize/合同拒绝
+python3 resources/benchmark_static.py --out resources   # 9 类静态缺陷矩阵
+python3 resources/selftest_latex.py --with-tex          # 有 TeX 时额外跑真实构建
 ```
 
-前者包含：正向 synthetic 工程的安全副本、引用映射、编辑保留与原件不变；负向 synthetic 工程的重复标签、未解析引用/文献和环境错误；坏日志分类；未知合同字段的 `null` 披露；无 TeX 时的 `unavailable`/无伪 PDF（有 TeX 时负向工程可真实失败）。默认不声称实际编译。仅在已有 TeX 且希望额外验证真实正向 PDF 时运行：
-
-```bash
-python3 resources/selftest_latex.py --with-tex
-```
-
-该模式实际执行首次构建和修改后的 `--rebuild`，检查 BibTeX、收敛、PDF 签名、编辑保留及 initial/final 日志。本次 MiKTeX 实测记录见 `TEST_RESULTS.md`。
-
-自测使用临时目录，不写回工程，不安装软件。维护修改后应重跑两组自测，并检查 `SKILL.md` 行数、frontmatter、UTF-8 文件数与大小限制。
+自测全部在临时目录中进行，不写回工程、不安装软件；`--with-tex` 才会真实调用 TeX，未调用时如实报 `actual_tex_test=not_run`。实测记录见 `TEST_RESULTS.md`。
 
 ## 限制与失败处理
 
-缺类、宏包、字体、参考文献事实或模板信息时，不安装、不补造；保留可编辑结果、真实错误与人工确认项。超时退出码为 `null`，不能伪写为 0。对权限失败、非 UTF-8 源、符号链接、动态宏和模板特有检查保留限制。构建器覆盖常见文章/书籍及 bibtex/biber 工作流，但不保证处理任意自定义构建脚本、外部图形生成或复杂 shell-escape 流程；这些均需按任务明确记录为未验证或部分完成。
+缺类、宏包、字体、参考文献事实或模板信息时，不安装、不补造；保留可编辑结果、真实错误与人工确认项。超时退出码为 `null`，不能伪写为 0。对权限失败、非 UTF-8 源、符号链接、动态宏和模板特有检查保留限制。覆盖常见 article/book 与 bibtex/biber 流程，不保证自定义构建脚本、外部图形生成或 shell-escape。静态检查不是完整宏展开器，动态标签与条件分支需人工判断。

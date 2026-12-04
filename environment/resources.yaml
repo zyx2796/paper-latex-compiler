@@ -4,7 +4,7 @@ schema: weekly-skill.resources/1
 
 skill:
   name: weekly-skill
-  version: "1.2.0"
+  version: "1.3.0"
   entrypoint: ../SKILL.md
 
 runtime:
@@ -24,10 +24,14 @@ files:
     kind: benchmark
   - path: ../environment/resources.yaml
     kind: asset
+  - path: ../examples/walkthrough.md
+    kind: example
   - path: ../resources/benchmark_static.py
     kind: cli
   - path: ../resources/case.example.json
     kind: asset
+  - path: ../resources/deliver.py
+    kind: cli
   - path: ../resources/fixtures/synthetic_tex_log.txt
     kind: asset
   - path: ../resources/harbor_case.py

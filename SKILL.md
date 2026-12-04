@@ -1,68 +1,104 @@
 ---
 name: weekly-skill
-description: 对真实 LaTeX 工程完成任务修改、安全副本编译、日志驱动的最小修复与多遍重编译，交付可编辑源码、真实 PDF/日志、引用与参考文献核验、来源和变更记录；无 TeX 时诚实降级。
+description: 面向真实 LaTeX 工程的写作、模板适配与编译修复 Skill：Plan 阶段自动识别主文件与所需引擎并给出逐条要求与文件行锚点；Build 阶段安全复制副本、多通道发现 TeX、按文档类选引擎、跨引擎重试、日志驱动最小修复与收敛核验；Finish 阶段生成可读交付报告、逐条需求核验清单、行号级证据表、真实 diff、复现步骤，并据实解析官方输出合同与状态。无 TeX 时诚实降级，绝不伪造 PDF 或日志。
 ---
 
 # 写作13｜LaTeX 写作与编译
 
 ## 目标与优先级
 
-读取 `/input/case.json`、`/input/task.md` 及实际材料，在 `/app/output` 交付**完成任务的工程**，而非只给诊断。优先级依次为：任务要求和科学事实 > 可编辑完整源码 > 实际编译与修复 > 引用/参考文献/收敛核验 > 结构化证据。不得修改 `/input`，不得安装依赖，不得把示例当作案例答案。
+读取 `/input/case.json`、`/input/task.md` 与真实工程，在 `/app/output` 交付**能被别人继续编辑和重编译的工程**。优先级：任务要求与科学事实 > 可编辑完整源码 > 真实编译与最小修复 > 引用/文献/收敛核验 > 结构化证据与报告。
 
-## 正常流程（四条命令）
+**工具替你做的事**：复制、编译、解析日志、算差异、写报告。**工具不替你做的事**：写作、改写、判断科学性。所以顺序永远是：先出计划 → 再动手写 → 再编译 → 最后交付。
 
-1. 清点真实输入和合同：
+## 第一步：出计划（1 条命令）
 
-   ```bash
-   python3 /skills/weekly-skill/resources/harbor_case.py inspect --case /input/case.json --task /input/task.md --out /app/work/context.json
-   ```
+```bash
+python3 /skills/weekly-skill/resources/deliver.py plan \
+  --case /input/case.json --task /input/task.md --project /input/project \
+  --out /app/work/TASK_PLAN.md
+```
 
-   阅读 `task.md`、`context.json` 和实际工程。按任务指定主文件；否则寻找含 `\documentclass` 的入口，结合 `\input`/`\include` 判断根目录。不得仅凭文件名猜测内容。记录模板、引擎、字体、参考文献和交付约束。
+计划里给出：自动识别的主文件（`--main` 省略即 auto，按 `\documentclass`/`\input` 结构判定）、建议引擎与理由、逐条任务要求（R1…Rn，交付时要逐条给证据）、工程结构与章节行锚点。
 
-2. 建立安全副本并做首次真实构建（按实际路径替换工程与主文件）：
+`--case`/`--task`/`--project` 都可省略：缺省读 `/input/case.json`、`/input/task.md`，并在 `/input` 下自动寻找含 `.tex` 的工程目录（`/input/project`、`/input/paper` 或任意子目录均可）。只有自动发现失败时才需要显式传路径。
 
-   ```bash
-   python3 /skills/weekly-skill/resources/latex_build.py --project /input/project --main main.tex --case /input/case.json --task /input/task.md --outdir /app/output --engine pdflatex --attempt initial
-   ```
+**读 `task.md` 原文**，确认计划里的要求与任务一致；不一致以 `task.md` 为准，并在 `deliver.py finish --note` 里说明。若主文件识别错误，用 `--main 相对路径` 显式指定。
 
-   任务或模板指定引擎时从其指定；中文/`ctex`/`fontspec` 通常选 `xelatex`，不要为绕过错误擅自换模板。构建器先复制并校验源文件，再只编译 `/app/output/source-copy`；TeX 工具链采用**多通道发现**：PATH → 常见 TeXLive/MiKTeX 安装根（`/usr/local/texlive`、`/opt/texlive`、`C:/texlive` 等）→ `WEEKLY_LATEX_ENGINE`/`WEEKLY_LATEXMK`/`WEEKLY_BIBER`/`WEEKLY_BIBTEX` 环境变量显式指定；`--engine tectonic` 支持单文件 TeX 引擎（自带文献处理）。请求的引擎缺失而其他引擎存在时会记录 fallback（`compiler.fallbacks`）并继续——若文档类/宏包强依赖请求引擎（如 `ctex` 需 xelatex），须把结果标 `partial` 并写明限制。`result.json.compiler.tex_tool_discovery` 记录全部发现路径，便于复核；`latexmk` 优先，否则执行引擎及必要的 `biber`/`bibtex` 和至多四遍引擎。若 `latexmk` 因缺少 Perl 等脚本引擎无法启动，保留并标记该失败命令为 `superseded`，在真实引擎存在时自动回退到直接构建。编译失败仍保存源码和日志，不应中断后续修复。
+## 第二步：安全副本 + 首次真实编译
 
-3. **直接编辑 `source-copy` 完成任务并修复，然后重建现有副本：**
+```bash
+python3 /skills/weekly-skill/resources/latex_build.py \
+  --project /input/project --main auto \
+  --case /input/case.json --task /input/task.md \
+  --outdir /app/output --attempt initial
+```
 
-   ```bash
-   python3 /skills/weekly-skill/resources/latex_build.py --project /input/project --main main.tex --case /input/case.json --task /input/task.md --outdir /app/output --engine pdflatex --rebuild --attempt final
-   ```
+- `--main auto` 自动定位根文件；`--engine auto`（默认）按文档类/宏包判定引擎：`ctex`/`xeCJK`/`fontspec`/`unicode-math` → xelatex，`luatexja`/`luacode` → lualatex，否则 pdflatex。任务书显式指定引擎时以任务书为准。
+- 首次运行只复制并校验源文件，**编译 `/app/output/source-copy`**，从不修改 `/input`。
+- TeX 发现三通道：PATH → 常见 TeXLive/MiKTeX 安装根 → `WEEKLY_LATEX_ENGINE`/`WEEKLY_LATEXMK`/`WEEKLY_BIBER`/`WEEKLY_BIBTEX`；发现结果写入 `result.json.compiler.tex_tool_discovery`。
+- 引擎类失败（fontspec/ctex/unicode 等）会**自动换引擎重试一次**，每次尝试记录在 `compiler.engine_attempts`，不是静默回退。
+- `latexmk` 优先；因缺 Perl 无法启动时保留该命令为 `superseded` 并转直接引擎。直接流程按 `.bcf`/`.aux` 调 `biber`/`bibtex`，再按 rerun 警告最多四遍。
 
-   `--rebuild` 不会重新覆盖模型修改。若仍需修复，可再次编辑并以 `repair2` 等新 attempt 重建；不要重新运行首次复制来“修复”。每次根据真实最终日志核验，而不是只看退出码。
+## 第三步：直接改写 `source-copy`（你的主要工作）
 
-4. 完成结果字段与说明后，绑定全部实际产物：
+- **逐项完成** `task.md` 的写作、改写、公式、表格、模板必填项、双语或结构化动作。诊断和计划都不是产物。
+- 修改用最小编辑：保留原有宏、结构与编号意图；不新增材料外事实；数值、单位、引用键不得擅自改动。
+- 保持工程结构可维护：不要把所有内容塞进一行，不要删除可复用的 `.cls`/`.sty`/`.bib`/图片资源。
 
-   ```bash
-   python3 /skills/weekly-skill/resources/harbor_case.py finalize --case /input/case.json --task /input/task.md --output-dir /app/output
-   ```
+## 第四步：重建 + 修到收敛
 
-   finalize 因未填合同字段返回 1 时，产物仍保留；补齐字段再执行，不要伪填或删除证据。
+```bash
+python3 /skills/weekly-skill/resources/latex_build.py \
+  --project /input/project --main auto \
+  --case /input/case.json --task /input/task.md \
+  --outdir /app/output --rebuild --attempt final
+```
 
-## 在首次与最终构建之间必须做的工作
+`--rebuild` 保留你的编辑，重新编译现有副本。然后读 `result.json` 的 `errors`、`warnings`、`static_issues`、`compiler.analysis_log`：
 
-- 先逐项完成任务要求的写作、改写、公式、表格、模板必填项、双语或结构化动作；诊断不能替代产物。保留工程结构、可维护宏和必要 `.bib`/类/样式/图片资源。
-- 阅读 `result.json` 的 `errors`、`warnings`、`static_issues` 与 `artifacts.analysis_log`，从最早根因及后续独立错误入手；打开日志所指实际文件和上下文，做最小、语义保持的修复并立即重编译验证。
-- 未定义命令：核对拼写、参数和宏包，不编造空宏掩盖错误。缺文件：核对相对路径和已提供材料；缺类、宏包或字体时不得安装，保留日志并标记限制。
-- 数学、括号和环境：修复真实定界符、配对和列对齐，不改变符号含义、数值、编号意图。表格不得靠缩小或裁切掩盖错误。
-- 引用：重复标签须连同所有引用一致修改；缺失引文只能使用材料中已有条目或明确标缺口，不编造文献。核对 `.aux`/`.bbl`、最终日志中的 undefined/rerun，以及静态映射；多遍后仍不收敛必须标 `partial`。
-- 若错误来自级联，修根因后重跑，不逐条盲改。脚本建议只是候选，模型负责实际编辑；任何脚本失败都不能成为不交付可编辑源码的理由。
+- 从**最早的根因**修，级联错误不要逐条盲改；改完立即重编译。
+- 未定义命令：查拼写/宏包，不编空宏掩盖；缺文件：查相对路径；缺类/宏包/字体：**不安装**，保留日志并标限制。
+- 数学/环境/表格：修真实定界符与列对齐，不用缩放或裁切掩盖溢出。
+- 引用：重复标签连同引用一起改；缺失文献只用材料中已有条目，不编造。
+- 仍需迭代就用新 attempt（`repair2`、`repair3`…）；不要重跑首次复制来"修复"。
 
-## 完整交付与真实状态
+## 第五步：交付（1 条命令，必须执行）
 
-始终保留 `source-copy/`（可编辑工程）、`latex-map.json`、`result.json`、`attempts/` 和真实 `logs/`。另写 `/app/output/CHANGES.md` 与 `/app/output/SOURCES.md`：逐项对应任务，列出原文件/行或页、修改文件/行、事实与数字来源、bib 键、人工确认项和未覆盖约束。不得新增材料外事实。
+```bash
+python3 /skills/weekly-skill/resources/deliver.py finish \
+  --case /input/case.json --task /input/task.md \
+  --output-dir /app/output --project /input/project
+```
 
-最终重建后更新 `result.json`，保留构建器原始证据，并做到：
+它根据**真实证据**生成并在 `result.json` 里登记：
 
-- 填入每个原始 `output_contract` 字段的可靠值或真实产物相对路径；已填字段从 `unpopulated_contract_fields` 移除，未知字段保留 `null` 并解释。
-- `sources` 记录来源定位，`changes` 记录语义修改及哈希变化，`uncertainty` 记录材料缺口、冲突、环境和未决问题。
-- 仅当任务逐项完成、最终真实命令成功、PDF 签名有效、无最终 TeX 错误、引用与文献无未决项且已收敛时，设 `status="complete"`、`task_complete=true`、`verification.task_requirements_reviewed=true`。否则用 `partial` 并说明缺什么。
-- `success` 仅表示真实构建核验结果，不得手改为 true。找到 TeX 且实际运行后才可交付根目录 PDF；无 TeX 时为 `compile_status="unavailable"`、`success=false`、`pdf=null`。显式 `--no-compile` 只能是 `skipped`。严禁伪造 PDF、日志、版本或编译成功。
+| 文件 | 内容 |
+|---|---|
+| `REPORT.md` | 交付物清单、编译实录（引擎版本/命令/退出码/遍数/收敛/PDF 页数）、逐条需求对照、改动与守恒、引用核验、交付条件自检、限制 |
+| `CHECKLIST.md` | 每条需求的状态（`verified`/`delivered`/`manual`/`blocked`）与证据来源 |
+| `EVIDENCE.md` | 章节锚点、每个 `\label`/`\ref`/`\cite` 的文件与行号、bib 条目位置 |
+| `REPRODUCE.md` | 实际执行的命令、引擎与版本、复核方法 |
+| `CHANGES.diff` | 原工程与交付稿的 unified diff |
+
+同时把 `output_contract` 的每个字段绑定到真实产物（`pdf` 只在真有 PDF 且签名有效时绑定），并写 `contract_resolution` 说明每个值的依据。字段无法由证据支撑时保留 `null` 并列入 `unresolved_contract_fields`——**不允许编造**。
+
+## 状态判定（不要手改 `status`）
+
+`deliver.py finish` 按检查项判定，明细写进 `result.json.checks`：
+
+- `complete`：可编辑主文件存在、真实编译 `success`、PDF 签名有效、已收敛、最终日志无 TeX 错误、静态检查无 error 级问题、交叉引用与文献全部解析、合同字段全部落实、确有源码改动。
+- `partial`：以上任一项不满足，`status_reason` 列出未通过项。环境无 TeX 时是 `partial` 而非失败——源码与静态核验照常交付。
+- `unable`：连可编辑主文件都不存在。
+
+`success` 只表示构建真实性，不得手改为 `true`。**严禁伪造 PDF、日志、版本或编译成功**。无 TeX 时 `compile_status="unavailable"`、`pdf=null`、`success=false`；显式 `--no-compile` 只能是 `skipped`。
+
+若 `deliver.py` 不可用（极少见），手工至少写入：`REPORT.md`（任务逐项对照）与 `result.json`（`status`/`status_reason`/`changes`/`sources`/`uncertainty`/合同字段），并保留 `source-copy/`、`logs/`、`latex-map.json`。
+
+## 时间与预算纪律
+
+一次 `plan` + 一次 `initial` + 一次 `final` + 一次 `finish` 足够走完全程。不要把预算花在反复试探环境或重跑首次复制上：**先产出可交付版本，再打磨**。每轮重建都保留 `attempts/<attempt>/` 证据，出错也有据可查。
 
 ## 边界
 
-静态检查不是完整宏展开器，动态标签、条件分支和未使用文件可能需人工判断。最终日志、源映射和任务原文共同决定结论。`resources/template`、示例元数据及 `fixtures/synthetic_tex_log.txt` 全是 **synthetic**，只用于接口演示和自测。
+静态检查不是完整宏展开器，动态标签、条件分支、未使用文件需人工判断。`resources/template`、`case.example.json`、`task.example.md`、`fixtures/synthetic_tex_log.txt` 全是 **synthetic**，只用于接口演示与自测，不是案例答案。覆盖常见 article/book 与 bibtex/biber 流程，不保证自定义构建脚本、外部图形生成或 shell-escape；这些按任务记为未验证或部分完成。

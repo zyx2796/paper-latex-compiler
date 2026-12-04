@@ -16,7 +16,7 @@ import tempfile
 import time
 
 TOOL_NAME = "latex_build.py"
-TOOL_VERSION = "2.0.0"
+TOOL_VERSION = "2.1.0"
 COPY_MARKER = ".latex-build-source-copy.json"
 MAX_ENGINE_PASSES = 4
 COMMAND_TIMEOUT_SECONDS = 180
@@ -110,17 +110,183 @@ def relative_posix(path, root):
         return Path(path).resolve().as_posix()
 
 
+INCLUDE_PATTERN = re.compile(r"\\(?:input|include|subfile|InputIfFileExists)\s*\{([^{}]+)\}")
+
+
+def detect_main(project, main_arg=None):
+    """Locate the root .tex instead of guessing from a filename.
+
+    Score = document class presence + number of existing \\input targets +
+    \\begin{document} - penalty when the file is itself included by another.
+    Returns {main, confidence, candidates:[{main,score,reason}]}.
+    """
+    project = Path(project).resolve()
+    explicit = str(main_arg or "").strip()
+    if explicit and explicit.lower() not in {"auto", "detect"}:
+        candidate = Path(explicit).expanduser()
+        if not candidate.is_absolute():
+            candidate = project / candidate
+        candidate = candidate.resolve()
+        if is_within(candidate, project) and candidate.is_file() and candidate.suffix.lower() == ".tex":
+            return {"main": relative_posix(candidate, project), "confidence": "explicit", "candidates": []}
+        raise BuildInputError("Explicit --main is not an existing .tex inside the project: %s" % explicit)
+    tex_files = []
+    for root, dirs, names in os.walk(str(project)):
+        dirs[:] = sorted(d for d in dirs if d not in {".git", ".svn", ".hg"})
+        for name in sorted(names):
+            path = Path(root) / name
+            if path.suffix.lower() == ".tex" and path.is_file() and not path.is_symlink():
+                tex_files.append(path)
+    if not tex_files:
+        raise BuildInputError("No .tex file found inside the project")
+    texts, included = {}, set()
+    for path in tex_files:
+        text = read_bytes(path).decode("utf-8", errors="replace")
+        texts[relative_posix(path, project)] = text
+        for match in INCLUDE_PATTERN.finditer(strip_comments(text)):
+            target = match.group(1).strip()
+            base = Path(target)
+            for suffix in ("", ".tex"):
+                candidate = path.parent / (str(base) + suffix)
+                if candidate.is_file():
+                    included.add(relative_posix(candidate, project))
+    candidates = []
+    for relpath, text in texts.items():
+        clean = strip_comments(text)
+        score, reasons = 0, []
+        if re.search(r"\\documentclass", clean):
+            score += 40
+            reasons.append("has \\documentclass")
+        if re.search(r"\\begin\s*\{document\}", clean):
+            score += 5
+            reasons.append("has document body")
+        targets = [m.group(1).strip() for m in INCLUDE_PATTERN.finditer(clean)]
+        score += 3 * len(targets)
+        if targets:
+            reasons.append("includes %d file(s)" % len(targets))
+        if relpath in included:
+            score -= 30
+            reasons.append("is included by another file")
+        stem = Path(relpath).stem.lower()
+        if stem in {"main", "thesis", "paper", "manuscript", "ms", "article", "root", "document"}:
+            score += 4
+            reasons.append("conventional root name")
+        score += min(len(clean) // 4000, 3)
+        candidates.append({"main": relpath, "score": score, "reason": "; ".join(reasons) or "no structural signal"})
+    candidates.sort(key=lambda item: (-item["score"], item["main"]))
+    best = candidates[0]
+    if best["score"] <= 0:
+        raise BuildInputError(
+            "Could not identify a root .tex (no file has \\documentclass). Pass --main explicitly. Candidates: %s"
+            % ", ".join(item["main"] for item in candidates[:5])
+        )
+    return {"main": best["main"], "confidence": "structural" if best["score"] >= 40 else "weak", "candidates": candidates}
+
+
+def detect_engine_hint(project):
+    """Engine the document actually needs, inferred from class/packages."""
+    project = Path(project).resolve()
+    chunks = []
+    for path in sorted(project.rglob("*.tex")):
+        if path.is_file() and not path.is_symlink():
+            try:
+                chunks.append(read_bytes(path).decode("utf-8", errors="replace"))
+            except OSError:
+                continue
+    text = strip_comments("\n".join(chunks))
+    for engine, markers in (
+        ("lualatex", ("luatexja", "luacode", "\\directlua")),
+        ("xelatex", ("ctex", "xeCJK", "fontspec", "unicode-math", "setCJKmainfont", "polyglossia", "xeCJKfntef")),
+    ):
+        hits = [marker for marker in markers if marker in text]
+        if hits:
+            return engine, "document uses %s, which requires %s" % (", ".join(hits[:4]), engine)
+    return "pdflatex", "no XeTeX/LuaTeX-only package detected; pdflatex is the default"
+
+
+ENGINE_RETRY_MARKERS = (
+    "fontspec", "xecjk", "ctex", "unicode", "invalid utf-8", "not set up for use with latex",
+    "luaotfload", "cannot use `fontspec' with", "utf8x", "invalid character", "missing character",
+    "font mapping", "only works with xetex", "requires xelatex", "requires lualatex",
+)
+
+
+def engine_failure_suggests_other_engine(parsed):
+    text = " ".join(
+        str(item.get("message", "")) + " " + str(item.get("context", ""))
+        for item in (parsed.get("errors") or [])
+    ).lower()
+    return any(marker in text for marker in ENGINE_RETRY_MARKERS)
+
+
+PROJECT_NAME_HINTS = ("project", "paper", "manuscript", "latex", "src", "workspace", "source", "submission")
+SKIP_DIR_NAMES = {".git", ".svn", ".hg", "__pycache__", "source-copy", "output", "out", "node_modules", ".venv"}
+
+
+def _has_documentclass(directory):
+    for path in sorted(Path(directory).glob("*.tex")):
+        if path.is_file() and not path.is_symlink():
+            try:
+                if re.search(r"\\documentclass", strip_comments(read_bytes(path).decode("utf-8", errors="replace"))):
+                    return True
+            except OSError:
+                continue
+    return False
+
+
+def discover_project(start=None):
+    """Find the LaTeX project without assuming a fixed directory name.
+
+    Prefers a shallow directory that directly holds a \\documentclass file,
+    honours conventional names (project/paper/manuscript/...), and never
+    descends into build outputs such as source-copy/ or out/.
+    """
+    bases = []
+    if start and str(start).lower() not in {"auto", ""}:
+        bases.append(Path(start).expanduser())
+    for fallback in ("/input", "."):
+        path = Path(fallback)
+        if path.is_dir():
+            bases.append(path)
+    for base in bases:
+        try:
+            base = base.resolve()
+        except OSError:
+            continue
+        if not base.is_dir():
+            continue
+        roots = []
+        for directory in [base] + [p for p in base.rglob("*") if p.is_dir() and p.name not in SKIP_DIR_NAMES]:
+            try:
+                depth = len(directory.relative_to(base).parts)
+            except ValueError:
+                continue
+            if depth > 2 or any(part in SKIP_DIR_NAMES for part in directory.relative_to(base).parts):
+                continue
+            if _has_documentclass(directory):
+                tex_count = sum(1 for _ in directory.glob("*.tex"))
+                roots.append((depth, directory.name.lower() not in PROJECT_NAME_HINTS, -tex_count, str(directory), directory))
+        if roots:
+            roots.sort()
+            return roots[0][4]
+        if any(base.rglob("*.tex")):
+            return base
+    raise BuildInputError(
+        "No LaTeX project found. Pass --project explicitly; searched %s"
+        % ", ".join(str(b) for b in bases)
+    )
+
+
 def validate_paths(project_arg, main_arg, case_arg, task_arg, outdir_arg):
-    project = Path(project_arg).expanduser().resolve()
+    project = discover_project(project_arg)
     case = Path(case_arg).expanduser().resolve()
     task = Path(task_arg).expanduser().resolve()
     outdir = Path(outdir_arg).expanduser().resolve()
     if not project.is_dir():
         raise BuildInputError("Project is not a directory: %s" % project)
-    main = Path(main_arg).expanduser()
-    if not main.is_absolute():
-        main = project / main
-    main = main.resolve()
+    detected = detect_main(project, main_arg)
+    main = (project / detected["main"]).resolve()
+
     if not is_within(main, project) or not main.is_file() or main.suffix.lower() != ".tex":
         raise BuildInputError("Main must be an existing .tex file inside the project")
     if not case.is_file() or not task.is_file():
@@ -849,7 +1015,8 @@ def resolve_engine(requested_engine, tools):
     return None, None, None
 
 
-def compile_project(work_root, main_relative, outdir, requested_engine, no_compile, attempt):
+def compile_project(work_root, main_relative, outdir, requested_engine, no_compile, attempt, label=None):
+    label = label or attempt
     compiler = {
         "mode": "none",
         "requested_engine": requested_engine,
@@ -875,6 +1042,13 @@ def compile_project(work_root, main_relative, outdir, requested_engine, no_compi
     compiler["tex_tool_discovery"] = {k: v for k, v in sorted(tools.items())}
     engine_name, engine_path, engine_fallback_note = resolve_engine(requested_engine, tools)
     latexmk = tools.get("latexmk")
+    if engine_name is None and latexmk:
+        # latexmk can resolve its own engine binary; do not crash on a PATH without engines.
+        engine_name = requested_engine if requested_engine in ("pdflatex", "xelatex", "lualatex") else "pdflatex"
+        compiler["fallbacks"].append({
+            "from": requested_engine, "to": "latexmk-managed " + engine_name,
+            "reason": "No engine binary was found on PATH or in TeX roots, but latexmk exists; latexmk resolves the engine itself.",
+        })
     if not latexmk and not engine_path:
         compiler["tool_errors"].append(
             "No TeX toolchain found: neither latexmk nor any of pdflatex/xelatex/lualatex/tectonic is available "
@@ -883,14 +1057,14 @@ def compile_project(work_root, main_relative, outdir, requested_engine, no_compi
         return "unavailable", compiler, empty_parse
     if engine_fallback_note:
         compiler["fallbacks"].append({"from": requested_engine, "to": engine_name, "reason": engine_fallback_note})
-    if engine_name != requested_engine and latexmk:
+    if engine_name != requested_engine and latexmk and engine_path:
         latexmk = None  # latexmk engine flags only cover the standard three; do not misconfigure
     requested_engine = engine_name
     main_copy = Path(work_root) / main_relative
     cwd = main_copy.parent
-    runner = CommandRunner(outdir, attempt)
+    runner = CommandRunner(outdir, label)
     compiler["removed_stale_outputs"] = remove_stale_main_outputs(main_copy)
-    logs = Path(outdir) / "logs" / attempt
+    logs = Path(outdir) / "logs" / label
     logs.mkdir(parents=True, exist_ok=True)
     raw_sections = []
     last_raw_log = None
@@ -1143,6 +1317,65 @@ def existing_source_copy(project, outdir):
     return target, metadata
 
 
+def compile_with_engine_plan(work_root, main_relative, outdir, requested, no_compile, attempt, project):
+    """Compile with engine auto-detection and a bounded cross-engine retry.
+
+    Every attempt is recorded in compiler["engine_attempts"] so the fallback is
+    auditable rather than silent. Retries stop as soon as a verified PDF exists,
+    and are capped at two attempts to protect the evaluation budget.
+    """
+    if no_compile:
+        return compile_project(work_root, main_relative, outdir, "pdflatex", True, attempt)
+    if str(requested or "").lower() in {"auto", "detect", ""}:
+        primary, why = detect_engine_hint(project)
+        auto = True
+    else:
+        primary, why = requested, "requested by caller"
+        auto = False
+    plan = [(primary, why)]
+    for alt in ("xelatex", "pdflatex", "lualatex", "tectonic"):
+        if alt != primary:
+            plan.append((alt, "retry after the %s attempt did not produce a verified PDF" % primary))
+    attempts, final = [], None
+    for index, (engine, why) in enumerate(plan):
+        if index > 0:
+            if len(attempts) >= 2 or not attempts[-1].get("retry_worthwhile"):
+                break
+        label = attempt if index == 0 else "%s-%s" % (attempt, engine)
+        status, compiler, parsed = compile_project(work_root, main_relative, outdir, engine, False, attempt, label)
+        timed_out = bool(compiler.get("timed_out"))
+        engine_related = engine_failure_suggests_other_engine(parsed)
+        no_toolchain = status == "unavailable" and not compiler.get("tex_tool_discovery")
+        retry = (
+            status == "failed" and not timed_out
+            and (engine_related or not parsed.get("errors") or auto)
+        )
+        attempts.append({
+            "engine": engine,
+            "why": why,
+            "compile_status": status,
+            "exit_codes": compiler.get("exit_codes"),
+            "passes": compiler.get("passes"),
+            "pdf": compiler.get("pdf"),
+            "engine_related_failure": engine_related,
+            "retry_worthwhile": bool(retry and not no_toolchain),
+            "log": compiler.get("analysis_log"),
+        })
+        final = (status, compiler, parsed)
+        if status == "success":
+            break
+        if no_toolchain:
+            break
+    status, compiler, parsed = final
+    compiler["engine_plan"] = [
+        {"engine": engine, "reason": why, "attempted": any(a["engine"] == engine for a in attempts)}
+        for engine, why in plan[:2]
+    ]
+    compiler["engine_autodetect"] = {"auto": auto, "primary": primary, "reason": plan[0][1]}
+    compiler["engine_attempts"] = attempts
+    return status, compiler, parsed
+
+
 def run_build(args):
     project, main, case_path, task_path, outdir = validate_paths(
         args.project, args.main, args.case, args.task, args.outdir,
@@ -1168,8 +1401,8 @@ def run_build(args):
     # On rebuild, analyze the model-edited copy rather than discarding repairs by recopying.
     final_inventory = inventory_project(work_root)
     analysis = analyze_project(work_root, final_inventory)
-    status, compiler, parsed = compile_project(
-        work_root, main_relative, outdir, args.engine, args.no_compile, attempt,
+    status, compiler, parsed = compile_with_engine_plan(
+        work_root, main_relative, outdir, args.engine, args.no_compile, attempt, work_root,
     )
     changes = source_changes(inventory, final_inventory, main_relative)
     artifacts = {
@@ -1233,11 +1466,11 @@ def run_build(args):
         "schema_version": "2.0",
         "case_id": case["case_id"],
         "status": "partial",
-        "pipeline_status": "Editable copy and build evidence saved; review and complete the task-specific result fields.",
+        "pipeline_status": "Editable copy and build evidence saved. Run deliver.py finish to generate REPORT/CHECKLIST/EVIDENCE and resolve the output contract.",
         "task_complete": False,
         "success": success,
         "compile_status": status,
-        "engine": args.engine,
+        "engine": (compiler.get("engine_autodetect") or {}).get("primary") if args.engine == "auto" else args.engine,
         "passes": compiler["passes"],
         "errors": parsed["errors"],
         "warnings": parsed["warnings"],
@@ -1289,6 +1522,8 @@ def run_build(args):
             "mode": compiler["mode"],
             "requested_engine": args.engine,
             "resolved_engine": compiler["resolved_engine"],
+            "engine_autodetect": compiler.get("engine_autodetect"),
+            "engine_attempts": compiler.get("engine_attempts"),
             "passes": compiler["passes"],
             "converged": compiler["converged"],
             "analysis_log": compiler["analysis_log"],
@@ -1315,21 +1550,31 @@ def run_build(args):
 
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--project", required=True, help="Existing LaTeX project directory")
-    parser.add_argument("--main", required=True, help="Main .tex inside the project")
-    parser.add_argument("--case", required=True, help="case.json with case_id and output_contract")
-    parser.add_argument("--task", required=True, help="UTF-8 task.md")
+    parser.add_argument("--project", default="auto", help="LaTeX project directory; 'auto' searches /input then the current directory")
+    parser.add_argument("--main", default="auto", help="Main .tex inside the project; 'auto' detects the root by structure")
+    parser.add_argument("--case", default=None, help="case.json; defaults to /input/case.json when present")
+    parser.add_argument("--task", default=None, help="task.md; defaults to /input/task.md when present")
     parser.add_argument("--outdir", required=True, help="Separate output directory")
-    parser.add_argument("--engine", choices=("pdflatex", "xelatex", "lualatex", "tectonic"), default="pdflatex")
+    parser.add_argument("--engine", choices=("auto", "pdflatex", "xelatex", "lualatex", "tectonic"), default="auto",
+                        help="'auto' (default) infers the engine from class/packages and retries one alternative on engine-specific failure")
     parser.add_argument("--no-compile", action="store_true", help="Inventory and static analysis only")
     parser.add_argument("--rebuild", action="store_true", help="Preserve and rebuild the existing edited source-copy")
     parser.add_argument("--attempt", help="Evidence label, for example initial, final, or repair2")
     return parser
 
 
+def default_input(name):
+    candidate = Path("/input") / name
+    if candidate.is_file():
+        return str(candidate)
+    raise BuildInputError("Missing --%s and /input/%s does not exist" % (name.split(".")[0], name))
+
+
 def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
+        args.case = args.case or default_input("case.json")
+        args.task = args.task or default_input("task.md")
         result = run_build(args)
     except (BuildInputError, OSError, UnicodeError, json.JSONDecodeError) as error:
         print("%s: %s" % (TOOL_NAME, error), file=sys.stderr)
