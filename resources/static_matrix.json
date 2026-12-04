@@ -1,0 +1,178 @@
+{
+  "_notice": "Synthetic deterministic fixtures; measured locally, no TeX installation required.",
+  "static_issue_classes_covered": [
+    "duplicate_bib_key",
+    "duplicate_label",
+    "mismatched_environment",
+    "missing_cited_bib_key",
+    "source_encoding",
+    "unclosed_environment",
+    "unmatched_environment_end",
+    "unresolved_cite",
+    "unresolved_ref"
+  ],
+  "baseline_clean": {
+    "fixture": "00_clean_baseline",
+    "issue_count": 0
+  },
+  "matrix": [
+    {
+      "fixture": "00_clean_baseline",
+      "issue_count": 0,
+      "issue_types": [],
+      "issues_with_file_line_evidence": 0,
+      "sample": []
+    },
+    {
+      "fixture": "01_unclosed_itemize",
+      "issue_count": 2,
+      "issue_types": [
+        "mismatched_environment",
+        "unclosed_environment"
+      ],
+      "issues_with_file_line_evidence": 2,
+      "sample": [
+        {
+          "type": "unclosed_environment",
+          "file": "main.tex",
+          "line": 13,
+          "evidence": "\\begin{itemize}"
+        },
+        {
+          "type": "mismatched_environment",
+          "file": "main.tex",
+          "line": 15,
+          "evidence": "\\end{document}"
+        }
+      ]
+    },
+    {
+      "fixture": "02_mismatched_environment",
+      "issue_count": 3,
+      "issue_types": [
+        "mismatched_environment",
+        "unclosed_environment"
+      ],
+      "issues_with_file_line_evidence": 3,
+      "sample": [
+        {
+          "type": "unclosed_environment",
+          "file": "main.tex",
+          "line": 6,
+          "evidence": "\\begin{table}[h]"
+        },
+        {
+          "type": "mismatched_environment",
+          "file": "main.tex",
+          "line": 10,
+          "evidence": "\\end{figure}"
+        }
+      ]
+    },
+    {
+      "fixture": "03_unmatched_env_end",
+      "issue_count": 1,
+      "issue_types": [
+        "mismatched_environment"
+      ],
+      "issues_with_file_line_evidence": 1,
+      "sample": [
+        {
+          "type": "mismatched_environment",
+          "file": "main.tex",
+          "line": 11,
+          "evidence": "\\end{figure}"
+        }
+      ]
+    },
+    {
+      "fixture": "04_duplicate_label",
+      "issue_count": 1,
+      "issue_types": [
+        "duplicate_label"
+      ],
+      "issues_with_file_line_evidence": 1,
+      "sample": [
+        {
+          "type": "duplicate_label",
+          "file": "main.tex",
+          "line": 10,
+          "evidence": "\\label{fig:demo}"
+        }
+      ]
+    },
+    {
+      "fixture": "05_unresolved_ref",
+      "issue_count": 1,
+      "issue_types": [
+        "unresolved_ref"
+      ],
+      "issues_with_file_line_evidence": 1,
+      "sample": [
+        {
+          "type": "unresolved_ref",
+          "file": "main.tex",
+          "line": 5,
+          "evidence": "As shown in Figure~\\ref{fig:missing} \\cite{roe2021}."
+        }
+      ]
+    },
+    {
+      "fixture": "06_unresolved_cite",
+      "issue_count": 2,
+      "issue_types": [
+        "missing_cited_bib_key",
+        "unresolved_cite"
+      ],
+      "issues_with_file_line_evidence": 2,
+      "sample": [
+        {
+          "type": "missing_cited_bib_key",
+          "file": "main.tex",
+          "line": 5,
+          "evidence": "As shown in Figure~\\ref{fig:demo} \\cite{doe2024}."
+        },
+        {
+          "type": "unresolved_cite",
+          "file": "main.tex",
+          "line": 5,
+          "evidence": "As shown in Figure~\\ref{fig:demo} \\cite{doe2024}."
+        }
+      ]
+    },
+    {
+      "fixture": "07_duplicate_bib_key",
+      "issue_count": 1,
+      "issue_types": [
+        "duplicate_bib_key"
+      ],
+      "issues_with_file_line_evidence": 1,
+      "sample": [
+        {
+          "type": "duplicate_bib_key",
+          "file": "refs.bib",
+          "line": 7,
+          "evidence": "@article{roe2021,"
+        }
+      ]
+    },
+    {
+      "fixture": "08_encoding_warning",
+      "issue_count": 1,
+      "issue_types": [
+        "source_encoding"
+      ],
+      "issues_with_file_line_evidence": 1,
+      "sample": [
+        {
+          "type": "source_encoding",
+          "file": "main.tex",
+          "line": 1,
+          "evidence": ""
+        }
+      ]
+    }
+  ],
+  "all_detected": true,
+  "all_have_evidence": true
+}

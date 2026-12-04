@@ -1,28 +1,50 @@
+# Resource manifest for Harbor evaluation harness.
+# All paths are relative to this directory (environment/).
+schema: weekly-skill.resources/1
+
 skill:
   name: weekly-skill
-  version: 1.0.0
-  domain: latex-writing-and-compilation
+  version: "1.1.0"
   entrypoint: ../SKILL.md
+
 runtime:
-  python: ">=3.10"
-  required_packages: []
-  optional_system_tools:
-    - latexmk
-    - pdflatex
-    - xelatex
-    - lualatex
-    - bibtex
-    - biber
-bundled_resources:
-  entrypoint_scripts:
-    - ../resources/harbor_case.py
-    - ../resources/latex_build.py
-    - ../resources/selftest_latex.py
-  examples:
-    - ../resources/case.example.json
-    - ../resources/task.example.md
-  templates:
-    - ../resources/template/main.tex
-    - ../resources/template/refs.bib
-  fixtures:
-    - ../resources/fixtures/synthetic_tex_log.txt
+  python: ">=3.8"
+  required: []
+  recommended: []
+  optional: []
+
+files:
+  - path: ../GITHUB_URL.txt
+    kind: metadata
+  - path: ../README.md
+    kind: doc
+  - path: ../SKILL.md
+    kind: skill
+  - path: ../TEST_RESULTS.md
+    kind: benchmark
+  - path: ../environment/resources.yaml
+    kind: asset
+  - path: ../resources/benchmark_static.py
+    kind: cli
+  - path: ../resources/case.example.json
+    kind: asset
+  - path: ../resources/fixtures/synthetic_tex_log.txt
+    kind: asset
+  - path: ../resources/harbor_case.py
+    kind: cli
+  - path: ../resources/latex_build.py
+    kind: cli
+  - path: ../resources/selftest_latex.py
+    kind: cli
+  - path: ../resources/static_matrix.json
+    kind: benchmark
+  - path: ../resources/task.example.md
+    kind: asset
+  - path: ../resources/template/main.tex
+    kind: asset
+  - path: ../resources/template/refs.bib
+    kind: asset
+
+assets:
+  binary: []
+  note: All bundled files are UTF-8 text; zero binary assets shipped.

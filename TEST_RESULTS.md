@@ -29,3 +29,23 @@ python resources/harbor_case.py selftest
 - 端到端合成案例（synthetic template 工程 + 示例 case/task）：`inspect` 识别 4 个合同字段；`latex_build.py` 首建产出 `source-copy/`、`latex-map.json`、`result.json`、`attempts/`，无 TeX 时 `compile_status="unavailable"`、`success=false`、`pdf=null`（诚实降级）。
 - 故意破坏 `source-copy/main.tex`（itemize 不闭合）后 `--rebuild`：静态检查**精确命中** `unclosed_environment`（含文件、行号、证据片段、severity=error）。
 - `harbor_case.py finalize`：合同中 `pdf` 未解析时如实报 `contract_complete=false, unresolved=["pdf"]`，不伪填。
+
+## 2026-12-04 静态检测矩阵实测（resources/benchmark_static.py，无 TeX 环境可复现）
+
+生成 8 个损坏夹具 + 1 个干净基线，运行与 `latex_build.py --rebuild` 相同的 `analyze_project` 静态分析：
+
+| 夹具 | 注入缺陷 | 检出 | 证据（file/line） |
+|---|---|---|---|
+| 00_clean_baseline | 无（基线） | **0 issue** | — |
+| 01_unclosed_itemize | `\begin{itemize}` 不闭合 | 2：unclosed_environment + mismatched_environment | 2/2 |
+| 02_mismatched_environment | `\begin{table}` 误写为 figure 场景 | 3 | 3/3 |
+| 03_unmatched_env_end | 多余 `\end{figure}` | 1：mismatched_environment | 1/1 |
+| 04_duplicate_label | `\label{fig:demo}` 定义两次 | 1：duplicate_label | 1/1 |
+| 05_unresolved_ref | `\ref{fig:missing}` 无定义 | 1：unresolved_ref | 1/1 |
+| 06_unresolved_cite | `\cite{doe2024}` 无 BibTeX 条目 | 2：unresolved_cite + missing_cited_bib_key | 2/2 |
+| 07_duplicate_bib_key | refs.bib 重复定义 | 1：duplicate_bib_key | 1/1 |
+| 08_encoding_warning | 非 UTF-8 字节 | 1：source_encoding | 1/1 |
+
+**结论**：9 类静态问题（8 类损坏 + 基线 0 误报）全部检出，每条 issue 均带 file/line/evidence 三元证据（`all_have_evidence=true`），`static_matrix.json` 机器可读可复核。静态检测在 TeX 不可用前先给出可修复的精确诊断，这正是"编译验证闭环"的第一道确定性护栏。
+
+复现：`python3 resources/benchmark_static.py --out resources`
