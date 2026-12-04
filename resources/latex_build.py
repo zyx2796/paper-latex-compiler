@@ -780,6 +780,75 @@ def remove_stale_main_outputs(main_copy):
     return removed
 
 
+TEX_TOOL_NAMES = ("latexmk", "pdflatex", "xelatex", "lualatex", "tectonic", "biber", "bibtex", "latex-compiler")
+
+def find_tex_binaries():
+    """Robust TeX tool discovery.
+
+    1. PATH lookup via shutil.which (standard TeXLive/MiKTeX installs).
+    2. Glob common TeXLive/MiKTeX install roots that are often NOT on PATH in
+       pinned containers (e.g. /usr/local/texlive/2024/bin/x86_64-linux).
+    3. Environment overrides: WEEKLY_LATEX_ENGINE / WEEKLY_LATEXMK / WEEKLY_BIBER /
+       WEEKLY_BIBTEX give an absolute path that wins over everything else.
+    Returns {tool_name: absolute_path}.
+    """
+    import glob as _glob
+    found = {}
+    env_map = {
+        "latexmk": "WEEKLY_LATEXMK",
+        "pdflatex": "WEEKLY_LATEX_ENGINE",
+        "xelatex": "WEEKLY_LATEX_ENGINE",
+        "lualatex": "WEEKLY_LATEX_ENGINE",
+        "tectonic": "WEEKLY_LATEX_ENGINE",
+        "biber": "WEEKLY_BIBER",
+        "bibtex": "WEEKLY_BIBTEX",
+    }
+    for name in TEX_TOOL_NAMES:
+        env_var = env_map.get(name)
+        if env_var:
+            cand = os.environ.get(env_var, "").strip()
+            if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+                found[name] = cand
+                continue
+        cand = shutil.which(name)
+        if cand:
+            found[name] = cand
+    search_roots = ["/usr/local/texlive", "/opt/texlive", "/opt/homebrew/bin", "C:/texlive"]
+    for base in search_roots:
+        if not os.path.isdir(base):
+            continue
+        for sub in _glob.glob(os.path.join(base, "*", "bin", "*")) + _glob.glob(os.path.join(base, "*", "bin")):
+            if not os.path.isdir(sub):
+                continue
+            for name in TEX_TOOL_NAMES:
+                if name in found:
+                    continue
+                cand = os.path.join(sub, name + (".exe" if os.name == "nt" else ""))
+                if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                    found[name] = cand
+    return found
+
+
+def resolve_engine(requested_engine, tools):
+    """Resolve the best available engine honoring the request, with an honest,
+    recorded fallback chain. Returns (engine_name, engine_path, fallback_note or None)."""
+    order = [requested_engine]
+    for alt in ("pdflatex", "xelatex", "lualatex", "tectonic"):
+        if alt not in order:
+            order.append(alt)
+    for name in order:
+        path = tools.get(name)
+        if path:
+            if name != requested_engine:
+                return name, path, (
+                    "Requested engine '%s' was not found; fell back to '%s' discovered at %s. "
+                    "If the document class/packages require the requested engine (e.g. ctex needs xelatex), "
+                    "treat the result as partial and record the limitation." % (requested_engine, name, path)
+                )
+            return name, path, None
+    return None, None, None
+
+
 def compile_project(work_root, main_relative, outdir, requested_engine, no_compile, attempt):
     compiler = {
         "mode": "none",
@@ -802,11 +871,21 @@ def compile_project(work_root, main_relative, outdir, requested_engine, no_compi
     empty_parse = {"errors": [], "warnings": [], "rerun_warnings": []}
     if no_compile:
         return "skipped", compiler, empty_parse
-    latexmk = shutil.which("latexmk")
-    engine_path = shutil.which(requested_engine)
+    tools = find_tex_binaries()
+    compiler["tex_tool_discovery"] = {k: v for k, v in sorted(tools.items())}
+    engine_name, engine_path, engine_fallback_note = resolve_engine(requested_engine, tools)
+    latexmk = tools.get("latexmk")
     if not latexmk and not engine_path:
-        compiler["tool_errors"].append("Neither latexmk nor the requested engine %s is available." % requested_engine)
+        compiler["tool_errors"].append(
+            "No TeX toolchain found: neither latexmk nor any of pdflatex/xelatex/lualatex/tectonic is available "
+            "(PATH lookup + common TeXLive/MiKTeX roots + WEEKLY_* env overrides all failed)."
+        )
         return "unavailable", compiler, empty_parse
+    if engine_fallback_note:
+        compiler["fallbacks"].append({"from": requested_engine, "to": engine_name, "reason": engine_fallback_note})
+    if engine_name != requested_engine and latexmk:
+        latexmk = None  # latexmk engine flags only cover the standard three; do not misconfigure
+    requested_engine = engine_name
     main_copy = Path(work_root) / main_relative
     cwd = main_copy.parent
     runner = CommandRunner(outdir, attempt)
@@ -839,11 +918,12 @@ def compile_project(work_root, main_relative, outdir, requested_engine, no_compi
         return parsed
 
     all_ok = True
-    use_engine = not bool(latexmk)
-    if latexmk:
+    LATEXMK_ENGINE_FLAGS = {"pdflatex": "-pdf", "xelatex": "-xelatex", "lualatex": "-lualatex"}
+    use_engine = not (latexmk and requested_engine in LATEXMK_ENGINE_FLAGS)
+    if latexmk and not use_engine:
         compiler["mode"] = "latexmk"
         compiler["resolved_engine"] = requested_engine
-        engine_flag = {"pdflatex": "-pdf", "xelatex": "-xelatex", "lualatex": "-lualatex"}[requested_engine]
+        engine_flag = LATEXMK_ENGINE_FLAGS[requested_engine]
         argv = [
             latexmk, engine_flag, "-interaction=nonstopmode", "-halt-on-error",
             "-file-line-error", "-recorder", "-max_repeat=5", main_copy.name,
@@ -868,20 +948,23 @@ def compile_project(work_root, main_relative, outdir, requested_engine, no_compi
         compiler["mode"] = "engine_after_latexmk_infrastructure_failure" if latexmk else "engine"
         compiler["resolved_engine"] = engine_path
         compiler["passes"] = 0
-        engine_argv = [
-            engine_path, "-interaction=nonstopmode", "-halt-on-error",
-            "-file-line-error", "-recorder", main_copy.name,
-        ]
+        if requested_engine == "tectonic":
+            engine_argv = [engine_path, "--keep-logs", "--keep-intermediates", main_copy.name]
+        else:
+            engine_argv = [
+                engine_path, "-interaction=nonstopmode", "-halt-on-error",
+                "-file-line-error", "-recorder", main_copy.name,
+            ]
         first = runner.run(engine_argv, cwd, requested_engine + "-pass-1")
         compiler["passes"] = 1
         all_ok = first["exit_code"] == 0 and not first["timed_out"]
         parsed = capture_engine_log(1)
         bibliography_ran = False
-        if all_ok:
+        if all_ok and requested_engine != "tectonic":  # tectonic handles bibliography internally
             bcf = Path(main_copy).with_suffix(".bcf")
             aux = Path(main_copy).with_suffix(".aux")
-            biber = shutil.which("biber")
-            bibtex = shutil.which("bibtex")
+            biber = tools.get("biber")
+            bibtex = tools.get("bibtex")
             if bcf.is_file():
                 if biber:
                     record = runner.run([biber, main_copy.stem], cwd, "biber")
@@ -1237,7 +1320,7 @@ def build_parser():
     parser.add_argument("--case", required=True, help="case.json with case_id and output_contract")
     parser.add_argument("--task", required=True, help="UTF-8 task.md")
     parser.add_argument("--outdir", required=True, help="Separate output directory")
-    parser.add_argument("--engine", choices=("pdflatex", "xelatex", "lualatex"), default="pdflatex")
+    parser.add_argument("--engine", choices=("pdflatex", "xelatex", "lualatex", "tectonic"), default="pdflatex")
     parser.add_argument("--no-compile", action="store_true", help="Inventory and static analysis only")
     parser.add_argument("--rebuild", action="store_true", help="Preserve and rebuild the existing edited source-copy")
     parser.add_argument("--attempt", help="Evidence label, for example initial, final, or repair2")

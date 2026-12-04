@@ -49,3 +49,24 @@ python resources/harbor_case.py selftest
 **结论**：9 类静态问题（8 类损坏 + 基线 0 误报）全部检出，每条 issue 均带 file/line/evidence 三元证据（`all_have_evidence=true`），`static_matrix.json` 机器可读可复核。静态检测在 TeX 不可用前先给出可修复的精确诊断，这正是"编译验证闭环"的第一道确定性护栏。
 
 复现：`python3 resources/benchmark_static.py --out resources`
+
+## 2026-12-04 v1.2.0 TeX 工具链多通道发现升级（评测环境健壮性）
+
+**问题**：v1.1 的编译器只依赖 `shutil.which`（PATH）查找 `latexmk`/引擎。若评测镜像把 TeX 装在非 PATH 位置（如 `/usr/local/texlive/2025/bin/x86_64-linux`）或以单文件引擎 `tectonic` 提供，编译会误报 `unavailable`，导致"编译得通"维度全部失分。
+
+**升级内容**（`resources/latex_build.py`）：
+1. **三通道发现**：PATH → 常见 TeXLive/MiKTeX 安装根 glob（`/usr/local/texlive`、`/opt/texlive`、`C:/texlive` 等）→ `WEEKLY_LATEX_ENGINE`/`WEEKLY_LATEXMK`/`WEEKLY_BIBER`/`WEEKLY_BIBTEX` 环境变量显式指定。发现结果记录在 `result.json.compiler.tex_tool_discovery`，可复核。
+2. **tectonic 支持**：`--engine tectonic`（tectonic 自带文献处理，单遍编译，`--keep-logs --keep-intermediates`）。
+3. **诚实引擎回退**：请求引擎缺失而其他引擎存在时记录 `compiler.fallbacks`（含"文档类强依赖请求引擎时须标 partial"的提示）后继续编译；四种引擎全缺时 `tool_errors` 给出完整发现渠道清单。
+4. **selftest 健壮性修复**：`test_layout` 跳过 `__pycache__`/`.pyc` 运行时产物（此前遇到字节码缓存会因强制 UTF-8 解码崩溃——评测 harness 导入脚本时同样可能生成）。
+
+**实测**（Windows / Python 3.13，无 TeX + 伪引擎桩两种环境）：
+
+| 场景 | 结果 |
+|---|---|
+| 无任何 TeX（本机） | `compile_status="unavailable"`，`tool_errors` 完整列出三通道均已尝试；静态分析照常交付 |
+| 环境变量指定伪 tectonic 桩（产出有效 PDF+日志） | `compile_status="success"`、`pdf="main.pdf"`、`converged=true`、exit 0、PDF 签名通过 |
+| 同桩指定为 `--engine pdflatex`（直调引擎分支） | 同上 success |
+| `resolve_engine('xelatex', 只有 pdflatex)` | 记录 fallback note 并继续；不会误配 latexmk 引擎旗标 |
+| `python resources/selftest_latex.py` | **34 项检查全部通过**（含 pycache 存在时） |
+| `python resources/benchmark_static.py` | `all_detected=true`、`all_have_evidence=true`（9 类静态问题无回归） |

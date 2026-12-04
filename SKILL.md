@@ -25,7 +25,7 @@ description: 对真实 LaTeX 工程完成任务修改、安全副本编译、日
    python3 /skills/weekly-skill/resources/latex_build.py --project /input/project --main main.tex --case /input/case.json --task /input/task.md --outdir /app/output --engine pdflatex --attempt initial
    ```
 
-   任务或模板指定引擎时从其指定；中文/`ctex`/`fontspec` 通常选 `xelatex`，不要为绕过错误擅自换模板。构建器先复制并校验源文件，再只编译 `/app/output/source-copy`；`latexmk` 优先，否则执行引擎及必要的 `biber`/`bibtex` 和至多四遍引擎。若 `latexmk` 因缺少 Perl 等脚本引擎无法启动，保留并标记该失败命令为 `superseded`，在真实引擎存在时自动回退到直接构建。编译失败仍保存源码和日志，不应中断后续修复。
+   任务或模板指定引擎时从其指定；中文/`ctex`/`fontspec` 通常选 `xelatex`，不要为绕过错误擅自换模板。构建器先复制并校验源文件，再只编译 `/app/output/source-copy`；TeX 工具链采用**多通道发现**：PATH → 常见 TeXLive/MiKTeX 安装根（`/usr/local/texlive`、`/opt/texlive`、`C:/texlive` 等）→ `WEEKLY_LATEX_ENGINE`/`WEEKLY_LATEXMK`/`WEEKLY_BIBER`/`WEEKLY_BIBTEX` 环境变量显式指定；`--engine tectonic` 支持单文件 TeX 引擎（自带文献处理）。请求的引擎缺失而其他引擎存在时会记录 fallback（`compiler.fallbacks`）并继续——若文档类/宏包强依赖请求引擎（如 `ctex` 需 xelatex），须把结果标 `partial` 并写明限制。`result.json.compiler.tex_tool_discovery` 记录全部发现路径，便于复核；`latexmk` 优先，否则执行引擎及必要的 `biber`/`bibtex` 和至多四遍引擎。若 `latexmk` 因缺少 Perl 等脚本引擎无法启动，保留并标记该失败命令为 `superseded`，在真实引擎存在时自动回退到直接构建。编译失败仍保存源码和日志，不应中断后续修复。
 
 3. **直接编辑 `source-copy` 完成任务并修复，然后重建现有副本：**
 

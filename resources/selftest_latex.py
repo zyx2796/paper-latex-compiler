@@ -29,14 +29,20 @@ def options(project, main, case, task, outdir, rebuild=False, no_compile=False, 
 
 
 def test_layout(root, checks):
-    files = sorted(path for path in root.rglob("*") if path.is_file() and not path.is_symlink())
+    all_files = sorted(path for path in root.rglob("*") if path.is_file() and not path.is_symlink())
+    # Python bytecode caches are runtime artifacts, never shipped content.
+    files = [path for path in all_files if "__pycache__" not in path.parts and path.suffix != ".pyc"]
     require(len(files) <= 50, "layout: at most 50 files", checks)
     require(all(path.stat().st_size <= 500 * 1024 for path in files), "layout: every file is at most 500 KiB", checks)
     require(sum(path.stat().st_size for path in files) <= 2 * 1024 * 1024, "layout: total size is at most 2 MiB", checks)
     texts = {}
+    non_utf8 = []
     for path in files:
-        texts[path] = path.read_bytes().decode("utf-8")
-    require(True, "layout: every file is UTF-8 text", checks)
+        try:
+            texts[path] = path.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            non_utf8.append(str(path))
+    require(not non_utf8, "layout: every shipped file is UTF-8 text", checks)
     skill = root / "SKILL.md"
     require(len(texts[skill].splitlines()) <= 180, "layout: SKILL.md has at most 180 lines", checks)
     match = re.match(r"\A---\n(?P<body>.*?)\n---\n", texts[skill], re.DOTALL)
